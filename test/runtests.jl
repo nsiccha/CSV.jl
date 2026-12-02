@@ -14,6 +14,7 @@ using Test, CSV
     include("tasks.jl")
     include("kernel.jl")
     include("api.jl")
+    include("records.jl")
     include("schema.jl")
     include("decimals.jl")
     include("write.jl")

@@ -525,6 +525,56 @@ To settle one schema, the constructor checks every value it will return before
 the first batch; rows after `limit` are not checked. `length(chunks)` is the
 number of batches.
 
+## Ragged records with source positions
+
+Use [`CSV.Records`](@ref) when a source has no fixed table width, or when the
+original record order and positions matter. It retains blank and preamble
+records and every field, including fields beyond the width of earlier rows.
+It does not interpret any record as a header. Each [`CSV.Record`](@ref) is a
+read-only vector of text or `missing`, so records can have different lengths.
+
+```@example records
+using CSV
+
+text = "\ufeffnote\r\n\r\nitem;\"\";;\r\n\"outside\r\ninside\";value\r\nsame;1\r\nsame;1\r\n"
+records = CSV.Records(IOBuffer(text); delim=';')
+@assert length(records[3]) == 4
+@assert records[3][2] == ""
+@assert ismissing(records[3][3])
+[(r.number, r.bytes, r.lines, collect(r)) for r in records]
+```
+
+`bytes` includes the record's line terminator. `lines` counts physical lines,
+including line endings inside quotes; CRLF counts once. Duplicate values
+retain distinct record numbers and byte ranges. To check a stored starting
+offset, parse the complete source and match a real record start:
+
+```@example records
+starts = first.(getproperty.(records, :bytes))
+saved_byte = first(records[5].bytes) # one-based; add 1 to a zero-based offset
+record_number = findfirst(==(saved_byte), starts)
+@assert record_number == 5
+
+# This physical line starts inside a quoted field, so it is not a boundary.
+inside_byte = first(findfirst("inside", text))
+@assert isnothing(findfirst(==(inside_byte), starts))
+record_number
+```
+
+The saved offset must refer to the same bytes and delimiter/quote settings.
+Parsing a suffix alone cannot establish that its first byte was outside a
+quoted field. `CSV.Records` validates the complete input before returning:
+malformed or unclosed quotes throw `CSV.ParseError`, so no partially validated
+boundary evidence escapes. With gzip input, positions refer to decompressed
+bytes. With an `IO`, they refer to the bytes from its current position onward.
+
+Construction retains the source and a compact index, using time and storage
+proportional to the actual bytes, fields, and records. There is no padding to
+the maximum record width. Values decode on access and retain their backing
+bytes; keep the source byte vector or mapped file unchanged while views are
+in use. See the [release notes](release-notes.md) for development revision and
+compatibility requirements.
+
 ## Tables.Scan pushdown
 
 `CSV.File` accepts `scan=Tables.Scan(...)` (Tables.jl 1.14 or later).
