@@ -26,6 +26,13 @@ CSV.Rows
 CSV.Chunks
 ```
 
+## Lossless ragged records
+
+```@docs
+CSV.Records
+CSV.Record
+```
+
 ## Writing
 
 ```@docs

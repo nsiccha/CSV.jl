@@ -3,7 +3,7 @@
 
 Fast, flexible reading and writing of delimited text.
 
-Reading — `CSV.File`, `CSV.read`, `CSV.lazy`, `CSV.Rows`, `CSV.Chunks`.
+Reading — `CSV.File`, `CSV.read`, `CSV.lazy`, `CSV.Rows`, `CSV.Chunks`, `CSV.Records`.
 Writing — `CSV.write`, `CSV.RowWriter`.
 Diagnostics — `CSV.problems`, `CSV.Problem`, `CSV.ParseError`.
 
@@ -165,6 +165,67 @@ The source is a local path, an `IO`, or bytes; a URL is not downloaded.
 `strict` can only request this strict behavior. See the
 [Reading with a known schema](@ref) guide.
 """ Rows
+@doc """
+    CSV.Records(source; delim=',', keywords...) -> CSV.Records
+
+Read every logical CSV record, including blank and preamble records, as a
+variable-length [`CSV.Record`](@ref). This is an indexed collection, not a
+Tables.jl table: `records[i][j]` reads field `j` of source record `i`. There is
+no header, column-width or type inference, padding, projection, or skipped
+record. An unquoted empty field is `missing`; a quoted empty field is an empty
+`DataStrings.DataString`. All other fields are text. A trailing delimiter adds
+an empty field, a blank record has one missing field, and a final line ending
+does not add another record. An empty source (or only a UTF-8 BOM) has no records.
+
+`source` is one path or HTTP(S) URL, `IO`, `Cmd`, or byte vector, as for
+[`CSV.File`](@ref). A leading UTF-8 BOM is skipped. `delim` is a `Char` or
+`String`, defaulting to comma; it is never detected. Quote options are
+`quoted=true`, `quotechar='"'`, `openquotechar`, `closequotechar`, and
+`escapechar` (the closing quote by default). Spaces/tabs outside a quoted
+field are structural; other whitespace is retained. Comments and missing-value
+spellings have no special meaning. Use `quoted=false` for literal quote bytes.
+
+Construction validates the whole source and throws [`CSV.ParseError`](@ref)
+for the first malformed field in source order, including unclosed quotes,
+bytes after a closing quote, or an opening quote inside unquoted text. Its
+problem row is the source-record number. No boundary evidence is returned for
+malformed input. To test a saved starting byte, read the complete source and
+match `first(record.bytes)`; parsing a sliced suffix cannot prove it began
+outside a quoted field.
+
+The source bytes and a compact index stay in memory. Construction takes time
+and storage proportional to source bytes, actual fields, and records, even for
+ragged input. Values decode on access; escaped text allocates its decoded
+bytes. Records and retained scalar values keep their backing bytes alive.
+Do not modify a supplied byte vector or mapped source file while these views
+are in use. This API does not stream an unbounded input.
+
+Performance keywords are `buffer_in_memory=false`, `prefetch=true`,
+`parallel`, `ntasks`, `chunkbytes=1 << 23`, and `fastindex=true`, as for
+[`CSV.File`](@ref). They do not change records or provenance.
+""" Records
+@doc """
+    CSV.Record
+
+A read-only `AbstractVector{Union{DataStrings.DataString, Missing}}` returned
+by [`CSV.Records`](@ref). Vector indexing and iteration visit exactly the
+fields present in that record. Access beyond its length throws `BoundsError`.
+
+Provenance properties:
+- `source`: path/URL, or the source type label for bytes, streams, and commands.
+- `number`: one-based logical record number in the full supplied source,
+  including blank and preamble records. Identical records have distinct numbers.
+- `bytes`: inclusive, one-based byte range including the terminating LF, CR,
+  or CRLF when present. A leading BOM is excluded, so the first record then
+  starts at byte 4. Adjacent ranges partition the remaining source bytes.
+- `lines`: inclusive, one-based physical line range. CRLF counts as one line
+  ending; newlines inside quoted fields advance the line. A terminator belongs
+  to the line it closes and does not create an extra line in this range.
+
+Byte and line positions refer to the bytes delivered to the parser, after gzip
+decompression, and start at the supplied stream's current position. They are
+not compressed-file offsets or absolute offsets in a previously consumed stream.
+""" Record
 @doc """
     CSV.Chunks(source; ntasks=Threads.nthreads(), chunkbytes=nothing, keywords...)
 

@@ -126,6 +126,28 @@ function idxall(input::AbstractString; chunks=(3, 7, 16, 64), kw...)
     return ref.rows
 end
 
+@testset "wide records cross many planner ranges" begin
+    cases = (
+        ("a,b\r\n" * join(fill("wide", 2048), ',') * "\r\nz,q\n", (;)),
+        ("a\n\"" * repeat("inner\r\n", 1024) * "\"\r\nz\n", (;)),
+        ("a\n\"" * repeat("x\\\"\r\n", 1024) * "\"\r\nz\n", (; escapechar='\\')),
+        ("a\n[" * repeat("x]]\r\n", 1024) * "]\r\nz\n",
+         (; openquotechar='[', closequotechar=']')),
+    )
+    for (text, kw) in cases
+        @test length(idxall(text; chunks=(1, 2, 7, 64), kw...)) == 3
+        buf = Vector{UInt8}(codeunits(text))
+        d = K.Dialect(; kw...)
+        # A partial window still closes after the complete wide middle row.
+        for windowbytes in (9, length(buf) ÷ 2, length(buf) - 5), cb in (1, 7, 64)
+            bi = K.index(buf, d; windowbytes, chunkbytes=cb, ntasks=2)
+            @test bi.nrows == 2
+            @test bi.nextstart == first(findlast("z", text))
+            @test rawrows(buf, bi) == rawrows(buf, K.index(buf, d; parallel=false))[1:2]
+        end
+    end
+end
+
 # Top-level (not testset-local) so the allocation probe measures the loop, not
 # closure machinery.
 function sumncodeunits(c::K.DataStringVector{K.DataString})

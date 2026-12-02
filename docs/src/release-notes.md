@@ -2,6 +2,26 @@
 
 Unreleased. Requires Julia 1.10 or later.
 
+## Ragged records and source positions
+
+`CSV.Records(source; delim=',')` preserves every field and logical record
+without imposing a table width. Each `CSV.Record` is a variable-length vector
+of text or `missing`, with source-record number and byte/physical-line ranges.
+Quoted empty strings remain distinct from unquoted empty fields. The reader
+uses the shared structural index and validates quotes before returning records;
+storage grows with the actual input and fields, without rectangular padding.
+Existing table readers retain their behavior.
+
+The shared index planner also bounds each range's boundary search and carries
+the next boundary back across ranges with no row ending. A very wide or quoted
+multiline record no longer causes repeated scans through its remaining bytes
+when it crosses many small chunks. This benefits all readers.
+
+This API is part of the unreleased 1.3.0 development line. Until that release
+is registered, consumers must pin a commit containing `CSV.Records`; the
+version number alone does not distinguish earlier 1.3.0 development snapshots.
+The intended registered compatibility floor is CSV 1.3.0.
+
 ## Schema validation and trimmed readers
 
 - `CSV.Rows(source; schema=Tables.Schema(names, types))` validates the header,

@@ -1103,6 +1103,86 @@ struct BufferIndex
     nextstart::Int
 end
 
+# Record views share the same source and field tape as the table readers, but
+# never impose a rectangular schema. Only actual fields occupy tape entries.
+mutable struct RecordData
+    # One shared handle avoids inlining the value options into every record.
+    const buf::Vector{UInt8}
+    const opts::ValueOpts
+end
+
+struct Record <: AbstractVector{Union{DataString, Missing}}
+    source::String
+    number::Int
+    bytes::UnitRange{Int}
+    lines::UnitRange{Int}
+    data::RecordData
+    chunk::ChunkIndex
+    localrow::Int
+end
+
+Base.size(r::Record) = (nfields(r.chunk, r.localrow),)
+Base.IndexStyle(::Type{Record}) = IndexLinear()
+Base.propertynames(::Record, private::Bool=false) =
+    private ? fieldnames(Record) : (:source, :number, :bytes, :lines)
+
+function Base.getindex(r::Record, j::Int)
+    @boundscheck checkbounds(r, j)
+    pos, len = fieldspan(r.chunk, r.localrow, j)::Tuple{Int, Int}
+    buf, vo = r.data.buf, r.data.opts
+    cpos, clen, escaped, disposition = cellcontent(buf, pos, len, vo)
+    disposition == CELL_MISSING && return missing
+    # Construction validates every field before publishing any record boundary.
+    if escaped
+        decoded = _unescape_bytes(buf, Int64(cpos), Int32(clen), vo.e, vo.cq)
+        return _compactview(decoded, 1, length(decoded))
+    end
+    return _compactview(buf, cpos, clen)
+end
+
+function _validaterecord(r::Record)
+    buf, vo = r.data.buf, r.data.opts
+    for j in eachindex(r)
+        pos, len = fieldspan(r.chunk, r.localrow, j)::Tuple{Int, Int}
+        _, _, _, disposition = cellcontent(buf, pos, len, vo)
+        if disposition == CELL_BADQUOTE
+            unclosed = r.chunk.unclosedquote && r.localrow == totalrows(r.chunk) &&
+                       j == length(r)
+            kind = unclosed ? :unclosed_quote : :invalid_quoted_field
+            throw(ParseError(Problem(r.number, j, pos, kind,
+                                   "malformed quoting in CSV record"), 1, r.source))
+        end
+        if vo.quoted && len > 0
+            first, last = _trimblanks(buf, pos, pos + len - 1)
+            if first <= last && buf[first] != vo.oq &&
+               _containsbyte(buf, first, last, vo.oq)
+                throw(ParseError(Problem(r.number, j, pos, :invalid_quoted_field,
+                                       "quote inside an unquoted field"), 1, r.source))
+            end
+        end
+    end
+    return r
+end
+
+# Count physical lines once, in source order. This is deliberately independent
+# of quoting: a newline inside a field advances the physical line too. CRLF
+# counts once; a record terminator belongs to the line it closes.
+function _recordlines(buf::Vector{UInt8}, first::Int, last::Int, line::Int)
+    pos = first
+    lastline = line
+    @inbounds while pos <= last
+        lastline = line
+        b = buf[pos]
+        if b == CR || b == LF
+            pos += b == CR && pos < last && buf[pos + 1] == LF ? 2 : 1
+            line += 1
+        else
+            pos += 1
+        end
+    end
+    return lastline, line
+end
+
 # --- tape plumbing -----------------------------------------------------------
 
 const MAX_TAPE_HINT = 1 << 20   # initial-capacity cap: a giant single row spans
@@ -2126,6 +2206,12 @@ function _rangerowstart(buf::Vector{UInt8}, from::Int, len::Int, d::Dialect, sta
     return nextrowstart(buf, from + 1, len, d, true)
 end
 
+function _boundedrangerowstart(buf::Vector{UInt8}, from::Int, next::Int, stop::Int,
+                              d::Dialect, state::UInt8)
+    bound = _rangerowstart(buf, from, min(next, stop), d, state)
+    return bound <= next ? bound : 0
+end
+
 # The first row start AT or after `from`, given the quote state there. A window
 # holds every row that starts within its bytes, so this closes it; `from` is
 # already a row start when the byte before it ended a row outside a quoted
@@ -2274,13 +2360,19 @@ function chunkplan(buf::Vector{UInt8}, d::Dialect, datastart::Int, stop::Int, ta
     bounds = Vector{Int}(undef, nranges + 1)
     bounds[1] = datastart
     if nranges > 1
+        # Search each range only once. An unbounded search from every range
+        # start repeatedly walks a wide record and becomes quadratic. One
+        # lookahead byte keeps CRLF and doubled quotes intact at a range edge;
+        # a boundary beyond this range is supplied by the following range.
         if parallel && tasklimit > 1
             _taskforeach(2:nranges, tasklimit, _taskobserver) do i
-                bounds[i] = _rangerowstart(buf, starts[i], stop, d, entry[i])
+                next = i < nranges ? starts[i + 1] : target + 1
+                bounds[i] = _boundedrangerowstart(buf, starts[i], next, stop, d, entry[i])
             end
         else
             for i in 2:nranges
-                bounds[i] = _rangerowstart(buf, starts[i], stop, d, entry[i])
+                next = i < nranges ? starts[i + 1] : target + 1
+                bounds[i] = _boundedrangerowstart(buf, starts[i], next, stop, d, entry[i])
             end
         end
     end
@@ -2288,6 +2380,9 @@ function chunkplan(buf::Vector{UInt8}, d::Dialect, datastart::Int, stop::Int, ta
     # that closes the window.
     bounds[nranges + 1] = closing ?
         _windowrowstart(buf, starts[nstarts], stop, d, entry[nstarts]) : stop + 1
+    for i in nranges:-1:2
+        bounds[i] == 0 && (bounds[i] = bounds[i + 1])
+    end
     # Each chunk starts at a row boundary. Drop an empty chunk. This can occur
     # when one row crosses one or more complete byte ranges.
     chunks = ChunkIndex[]
@@ -3040,7 +3135,9 @@ Thrown for invalid input under `on_error=:error` (or `strict=true`), or when a
 schema is supplied. Without a schema, `problem` is the source-earliest
 [`CSV.Problem`](@ref CSV.Problem) in a File or Chunks batch, `nproblems` counts
 every problem found, and `source` labels the input. Rows reports the accessed
-cell's problem with `nproblems=1`.
+cell's problem with `nproblems=1`. Records validates every field before
+returning and reports the first malformed field with `nproblems=1` and its
+source-record number as the problem row.
 A schema read checks the header and unclosed quotes before reading values.
 Otherwise it throws for the first invalid row, with `nproblems=1`, when
 `CSV.Rows` iteration reaches the row or before `CSV.File` returns.

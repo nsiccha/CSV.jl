@@ -1,6 +1,6 @@
 # The public readers and internal delimiter detection.
 #
-# Every entry point uses the same pipeline: resolve source bytes → settle the
+# The table readers use the same pipeline: resolve source bytes → settle the
 # dialect (sniffing if asked) → `_prepare` the source: names from a small index
 # of the header prefix, then the data region as the BYTE RANGE
 # [datastart, dataend) that header/skipto/footerskip select, before any value
@@ -13,6 +13,8 @@
 # `_prepareindexed` the data range, and Chunks the whole pre-pass. There is no
 # per-entrypoint parsing code and no mode flags inside the driver:
 # File/Rows/Chunks differ only in what they do AFTER `_prepare`.
+# Records retains every raw record and field, so it uses the shared source,
+# index, and value layers directly, without table/header preparation.
 #
 # Reader conventions:
 #   • problems are retained data; eager readers also warn once by default
@@ -1338,6 +1340,56 @@ Base.@nospecializeinfer function _file(@nospecialize(source), @nospecialize(type
 end
 
 _sourcename(source) = source isa AbstractString ? String(source) : "<$(nameof(typeof(source)))>"
+
+struct Records <: AbstractVector{Record}
+    records::Vector{Record}
+    Records(records::Vector{Record}) = new(records)
+end
+
+Base.size(rs::Records) = size(rs.records)
+Base.IndexStyle(::Type{Records}) = IndexLinear()
+Base.getindex(rs::Records, i::Int) = rs.records[i]
+
+function Records(source; delim::Union{Char, String}=',', quoted::Bool=true,
+                 quotechar::Char='"', openquotechar::Union{Char, Nothing}=nothing,
+                 closequotechar::Union{Char, Nothing}=nothing,
+                 escapechar::Union{Char, Nothing}=nothing,
+                 buffer_in_memory::Bool=false, prefetch::Bool=true,
+                 ntasks::Union{Int, Nothing}=nothing,
+                 parallel::Bool=ntasks === nothing ? Threads.nthreads() > 1 : ntasks > 1,
+                 chunkbytes::Int=1 << 23,
+                 fastindex::Bool=true)
+    ntasks === nothing || ntasks >= 1 ||
+        throw(ArgumentError("ntasks must be ≥ 1 (got $ntasks)"))
+    chunkbytes >= 1 || throw(ArgumentError("chunkbytes must be ≥ 1 (got $chunkbytes)"))
+    d = Dialect(; delim, quoted, quotechar, openquotechar, closequotechar, escapechar,
+                ignoreemptyrows=false)
+    buf = resolvesource(source; buffer_in_memory, prefetch)
+    datastart = _datastart(buf)
+    bi = index(buf, d; datastart, parallel, ntasks, chunkbytes, fastindex)
+    if bi.barequote
+        # Reuse the table readers' field-start scan to locate errors in source
+        # order, even when a bare quote confused the first structural pass.
+        d = withlenient(d)
+        bi = index(buf, d; datastart, parallel, ntasks, chunkbytes, fastindex)
+    end
+    data = RecordData(buf, makevalueopts(d))
+    name = _sourcename(source)
+    records = Vector{Record}(undef, bi.nrows)
+    number = 0
+    line = 1
+    for ci in bi.chunks, row in 1:totalrows(ci)
+        number += 1
+        firstbyte = ci.start + Int(ci.rowstartrel[row])
+        event = ci.tape[Int(ci.rowfirst[row + 1]) - 1]
+        nextbyte = min(length(buf) + 1, ci.start + Int(event >> 2) + Int(event & 0x03))
+        lastline, nextline = _recordlines(buf, firstbyte, nextbyte - 1, line)
+        r = Record(name, number, firstbyte:nextbyte-1, line:lastline, data, ci, row)
+        records[number] = _validaterecord(r)
+        line = nextline
+    end
+    return Records(records)
+end
 _sourceprovenance(source, i::Int) =
     source isa AbstractString ? String(source) : "<source $i>"
 
