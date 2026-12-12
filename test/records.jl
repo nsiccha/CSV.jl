@@ -1,12 +1,102 @@
-using Test, CSV, DataStrings, CodecZlib, Tables, Random
+using Test, CSV, DataStrings, CodecZlib, Tables, Random, Dates
 
 @testset "qualified record API" begin
     @test only(CSV.Records(IOBuffer("x"))) isa CSV.Record
-    for name in (:Record, :Records)
+    for name in (:Record, :Records, :typedrecords)
         @test !Base.isexported(CSV, name)
         @static if VERSION >= v"1.11"
             @test Base.ispublic(CSV, name)
         end
+    end
+end
+
+@testset "typed records retain source positions and match File" begin
+    function checktyped(raw; delim=',', chunkbytes=1, opts...)
+        bytes = Vector{UInt8}(codeunits(raw))
+        records = CSV.Records(bytes; delim, chunkbytes, opts...)
+        original = collect.(records)
+        t = CSV.typedrecords(records)
+        f = CSV.File(bytes; delim, on_error=:collect, opts...)
+        @test length(t) == length(records)
+        @test eachindex(t) == eachindex(records)
+        @test isequal(collect.(records), original)
+        @test bytes == codeunits(raw)
+        n = 0
+        for (i, row) in enumerate(t)
+            row === nothing && continue
+            n += 1
+            @test row.record === records[i]
+            @test row.rownumber == n
+            @test length(row.values) == min(length(records[i]), length(names(f)))
+            for j in eachindex(names(f))
+                expected = Tables.getcolumn(f[n], j)
+                @test typeof(t[i, j]) === typeof(expected)
+                @test isequal(t[i, j], expected)
+                j <= length(row.values) && @test isequal(row.values[j], expected)
+            end
+        end
+        @test n == length(f)
+        return t
+    end
+
+    raw = "\ufeff\r\nid,id,amount,day,x,y\r\n007,007,10.00,2025-01-01,,\"\"\r\n" *
+          "008,late,10.25,2025-01-02\r\n\r\n009,\"one\ntwo\"\n009,\"one\ntwo\",,,,tail,extra"
+    t = checktyped(raw)
+    @test findall(isnothing, collect(t)) == [1, 2, 5]
+    @test t[2, 1] === t[5, 1] === nothing
+    @test t[3].record[3] == "10.00"
+    @test t[3, 3] === 10.0
+    @test isequal(collect(t[3].values), Any[7, "007", 10.0, Date(2025, 1, 1), missing, ""])
+    @test t[4, 6] === missing
+    @test t[6].record.lines == 6:7
+    @test t[end].rownumber == 4
+    @test t[end, end] == "tail"
+    @test t[end].record[7] == "extra"
+    @test_throws BoundsError t[0]
+    @test_throws BoundsError t[length(t) + 1, 1]
+    @test_throws BoundsError t[4, 0]
+    @test_throws BoundsError t[7, 7]
+    @test_throws BoundsError t[7].values[7]
+    @test_throws BoundsError t[4].values[5]
+
+    for raw in ("", "\ufeff", "\r\n\n", "\nname\n\n")
+        @test all(isnothing, checktyped(raw))
+    end
+    checktyped("n||s\n1||[a||b]\n2||[a]]b]\n2||[a]]b]\n"; delim="||",
+               openquotechar='[', closequotechar=']')
+    checktyped("n;s\n 1 ;\"hi\\\"!\"\n; \n\n2;NA\n"; delim=';', escapechar='\\')
+    checktyped("s\n\"\"\n\ntext\n \n"; quoted=false)
+    checktyped("id,flag,time,big\n1,true,07:50:05,9223372036854775808\n2,false,12:00:00,-1\n")
+
+    # These conflicts miss the sample. Widening a timestamp to microseconds
+    # must revisit a finer earlier value even when it was in another chunk.
+    rows = fill("007,1,2025-01-01T10:00:00,2025-01-01T10:00:00", 160)
+    rows[2] = "007,1,2025-01-01T10:00:00.123456789"
+    rows[159] = "word,1.25,9999-12-31T23:59:59,9999-12-31T23:59:59"
+    for cb in (1, 1 << 20)
+        late = checktyped("a,b,c,d\n" * join(rows, '\n'); chunkbytes=cb)
+        @test late[2, 1] == "007"
+        @test late[2, 2] === 1.0
+        @test late[3, 3] == "2025-01-01T10:00:00.123456789"
+        @test late[3, 4] === missing
+    end
+end
+
+@testset "typed records scale with present fields" begin
+    for full in (false, true)
+        sizes = Int[]
+        for n in (256, 512, 1024, 2048)
+            raw = join(fill("h", n), ',') * "\n" *
+                  (full ? join(fill("2", n), ',') : "2") * "\n" * repeat("1\n", n - 1)
+            rs = CSV.Records(IOBuffer(raw); chunkbytes=32)
+            t = CSV.typedrecords(rs)
+            @test length(t) == n + 1
+            @test sum(length(row.values) for row in t if row !== nothing) == (full ? 2n-1 : n)
+            @test t[2, n] === (full ? Int64(2) : missing)
+            @test t[n+1, n] === missing
+            push!(sizes, Base.summarysize(t))
+        end
+        @test all(sizes[i+1] < 2.5sizes[i] for i in 1:3)
     end
 end
 

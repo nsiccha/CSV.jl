@@ -62,16 +62,16 @@ end
 # microseconds can reject earlier fractions, so that transition starts over.
 # Each entry is monomorphic in `T`. The longest value
 # (in output bytes) settles an auto-width string request for the whole window.
-function _settlecolumn(::Type{T0}, buf, chunks, j::Int, opts::ValueOpts,
-                       requested::Bool, sawmissing::Bool, maxlen0::Int) where {T0}
+function _settlecolumn(::Type{T0}, buf, rows, j::Int, opts::ValueOpts,
+                       requested::Bool, sawmissing::Bool, maxlen0::Int, start=(1, 0)) where {T0}
     T = T0
-    k, lr, maxlen = 1, 0, maxlen0
+    cursor, maxlen = start, maxlen0
     while true
-        T2, sawmissing, k, lr, maxlen = _settlecolumnfrom(T, buf, chunks, j, opts, requested,
-                                                          sawmissing, k, lr, maxlen)
+        T2, sawmissing, cursor, maxlen = _settlecolumnfrom(T, buf, rows, j, opts, requested,
+                                                          sawmissing, cursor, maxlen)
         T2 === T && return T, sawmissing, maxlen
         if T === _TS_NS && T2 === _TS_US
-            k, lr = 1, 0
+            cursor = start
         end
         T = T2
     end
@@ -97,9 +97,26 @@ function _unescapedlength(buf::Vector{UInt8}, pos::Int, len::Int, e::UInt8, cq::
     return n
 end
 
+@inline function _settlecell(::Type{T}, buf, pos, len, opts, scratch, requested,
+                             sawmissing, maxlen) where {T}
+    cpos, clen, esc, st = cellcontent(buf, pos, len, opts)
+    st == CELL_MISSING && return T, true, maxlen
+    maxlen = max(maxlen, _valuelength(buf, pos, len, cpos, clen, esc, st, opts))
+    T === String && return T, sawmissing, maxlen
+    if T !== Missing && st == CELL_VALUE && clen > 0 &&
+       _parsecontent(T, buf, cpos, clen, esc, opts, scratch)[2]
+        return T, sawmissing, maxlen
+    end
+    # Invalid requested values recover to missing. Inferred columns widen.
+    requested && return T, true, maxlen
+    detected = promote_kernel(T, detecttype(buf, pos, len, opts))
+    return (detected === T ? String : detected), sawmissing, maxlen
+end
+
 function _settlecolumnfrom(::Type{T}, buf::Vector{UInt8}, chunks, j::Int, opts::ValueOpts,
-                           requested::Bool, sawmissing::Bool, k::Int, lr::Int,
+                           requested::Bool, sawmissing::Bool, cursor::Tuple{Int, Int},
                            maxlen::Int) where {T}
+    k, lr = cursor
     scratch = _scratchfor(opts)
     @inbounds while k <= length(chunks)
         ci = chunks[k]
@@ -117,39 +134,15 @@ function _settlecolumnfrom(::Type{T}, buf::Vector{UInt8}, chunks, j::Int, opts::
                 continue
             end
             pos, len = sp
-            cpos, clen, esc, st = cellcontent(buf, pos, len, opts)
-            st == CELL_MISSING ||
-                (maxlen = max(maxlen, _valuelength(buf, pos, len, cpos, clen, esc, st, opts)))
-            if st == CELL_MISSING
-                sawmissing = true
-            elseif T === String
-                # every present cell is a string; only the missing flag matters
-            elseif T === Missing
-                # a present value under an all-missing seed: promote by detection
-                requested && (sawmissing = true)
-                requested || return (promote_kernel(Missing, detecttype(buf, pos, len, opts)),
-                                     sawmissing, k, lr, maxlen)
-            else
-                ok = false
-                if st == CELL_VALUE && clen > 0
-                    ok = _parsecontent(T, buf, cpos, clen, esc, opts, scratch)[2]
-                end
-                if !ok
-                    # an invalid cell under a requested type parses to missing
-                    # (with a problem); under an inferred type it promotes
-                    requested && (sawmissing = true)
-                    if !requested
-                        detected = promote_kernel(T, detecttype(buf, pos, len, opts))
-                        return (detected === T ? String : detected, sawmissing, k, lr, maxlen)
-                    end
-                end
-            end
+            nexttype, sawmissing, maxlen = _settlecell(T, buf, pos, len, opts, scratch,
+                                                       requested, sawmissing, maxlen)
+            nexttype === T || return nexttype, sawmissing, (k, lr), maxlen
             lr += 1
         end
         k += 1
         lr = 0
     end
-    return T, sawmissing, k, lr, maxlen
+    return T, sawmissing, (k, lr), maxlen
 end
 
 # ---------------------------------------------------------------------------
