@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "prepared_at": "2026-12-12T21:39:34Z",
+  "line": {
+    "repo": "nsiccha/CSV.jl",
+    "ref": "dogfood",
+    "sha": "344a28de93cf10d97aa79944e691cab4395b405a"
+  },
+  "upstream": {
+    "repo": "JuliaData/CSV.jl",
+    "ref": "main",
+    "sha": "1e5fe9f23c56ecb3160c90fd7d14816b311745c5"
+  },
+  "problems": [
+    {
+      "id": "lossless-records",
+      "title": "Keep source information for ragged CSV records",
+      "summary": "A rectangular table loses the original record boundaries and spelling of fields. The records API retains source provenance and supports linear indexing.",
+      "role": "fix",
+      "upstream_refs": [],
+      "draft": {
+        "title": "Proposal: `CSV.Records`, a reader that keeps every record and field of a ragged file with its source position",
+        "body": "### Problem\n\n`CSV.File` and `CSV.read` return a rectangular table, which is what most callers want. Some inputs are not tables, though, and for them the rectangular view loses information that cannot be recovered afterwards:\n\n- files with preamble or trailer lines, blank records, or sections of different widths;\n- records with more fields than the header, or fewer;\n- the difference between an unquoted empty field and a quoted empty string;\n- where a record came from: its record number, its byte range, and the physical lines it spans when a quoted field contains line breaks.\n\nThe last point matters for tools that report problems back to the author of a file (\"record 5, lines 7 to 8\"), that resume from a saved byte offset, or that need to prove that an offset is a real record boundary and not a line break inside a quoted field.\n\n### Proposed API\n\nA qualified, unexported reader next to the existing ones:\n\n```julia\nrecords = CSV.Records(source; delim = ',')   # same sources and quote options as CSV.File\n\nrecords[i]          # a CSV.Record: read-only vector of text or `missing`\nrecords[i][j]       # field j of source record i\nrecords[i].number   # source record number\nrecords[i].bytes    # byte range of the record, including its line terminator\nrecords[i].lines    # physical line range; a CRLF counts once\n```\n\nSemantics, as implemented:\n\n- Every logical record is returned, including blank and preamble records. Nothing is interpreted as a header, nothing is skipped, padded or type-inferred, and the delimiter is never detected.\n- Records have their own lengths. A trailing delimiter adds an empty field; a blank record has one missing field.\n- An unquoted empty field is `missing`; a quoted empty field is an empty string.\n- The whole source is validated before anything is returned. Unclosed quotes, bytes after a closing quote and a quote opening inside unquoted text throw `CSV.ParseError` with the source record number.\n- The reader reuses the existing structural index. Time and memory grow with the bytes, fields and records actually present; there is no padding to the widest record. Values decode on access.\n\nExample:\n\n```julia\ntext = \"﻿note\\r\\n\\r\\nitem;\\\"\\\";;\\r\\n\\\"outside\\r\\ninside\\\";value\\r\\nsame;1\\r\\nsame;1\\r\\n\"\nrecords = CSV.Records(IOBuffer(text); delim = ';')\nlength(records[3]) == 4\nrecords[3][2] == \"\"            # quoted empty\nismissing(records[3][3])       # unquoted empty\n[(r.number, r.bytes, r.lines, collect(r)) for r in records]\n```\n\n### Status\n\nThis is implemented on the current 1.3.0 development line in two commits: [records with source positions and linear indexing](https://github.com/nsiccha/CSV.jl/commit/90a20d7468b23e558a37a2475eae2e65c13ea475) and [quote characters that are themselves whitespace](https://github.com/nsiccha/CSV.jl/commit/cfd507c1652fbcaf3a7ae3f6b210c092dec7c133). They add `test/records.jl` (573 checks pass on Julia 1.10.12), a section in `docs/src/reading.md`, the two docstrings in the reference, and a benchmark script. Existing readers keep their behaviour. Only `test/records.jl` was run for this proposal; the complete test suite and the documentation build were not.\n\n### Questions\n\n1. Is a non-table reader in scope for CSV.jl, or would you rather see it in a separate package built on the structural index?\n2. If it is in scope, are the names `CSV.Records` and `CSV.Record` and the three provenance properties acceptable?\n\nIf the answer to the first question is yes, a pull request from the commits above can follow.\n",
+        "prepared_at": "2026-12-12T21:13:22Z"
+      },
+      "fix": {
+        "originals": [
+          "90a20d7468b23e558a37a2475eae2e65c13ea475"
+        ],
+        "commits": []
+      },
+      "depends_on": [],
+      "requires": [],
+      "validation": [
+        {
+          "base": "02ef28ae66b48365c6f3e8e0b528f22113c4e2e3",
+          "tests": [
+            "test/records.jl"
+          ],
+          "result": "passed",
+          "detail": "573 checks passed across the record API, source preservation and ragged record tests. The subsequent upstream merge changes documentation only. Tested with a patched Julia 1.10.12 build.",
+          "julia": "1.10.12"
+        }
+      ]
+    },
+    {
+      "id": "whitespace-quotes",
+      "title": "Recognize whitespace quote characters in lossless records",
+      "summary": "The lossless parser needs to respect quote characters that are themselves whitespace. The change also makes the record types public.",
+      "role": "fix",
+      "upstream_refs": [],
+      "draft": null,
+      "fix": {
+        "originals": [
+          "cfd507c1652fbcaf3a7ae3f6b210c092dec7c133"
+        ],
+        "commits": []
+      },
+      "depends_on": [
+        "lossless-records"
+      ],
+      "requires": [],
+      "validation": [
+        {
+          "base": "02ef28ae66b48365c6f3e8e0b528f22113c4e2e3",
+          "tests": [
+            "test/records.jl"
+          ],
+          "result": "passed",
+          "detail": "573 checks passed across the record API, source preservation and ragged record tests. The subsequent upstream merge changes documentation only. Tested with a patched Julia 1.10.12 build.",
+          "julia": "1.10.12"
+        }
+      ]
+    }
+  ]
+}
