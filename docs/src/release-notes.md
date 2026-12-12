@@ -12,13 +12,19 @@ uses the shared structural index and validates quotes before returning records;
 storage grows with the actual input and fields, without rectangular padding.
 Existing table readers retain their behavior.
 
+`CSV.typedrecords(records)` adds an optional view of the values inferred by
+`CSV.File` with the same dialect. It keeps original record positions and
+reports each data row's table position. Type inference and iteration over
+the present fields avoid padding short rows to the header width.
+
 The shared index planner also bounds each range's boundary search and carries
 the next boundary back across ranges with no row ending. A very wide or quoted
 multiline record no longer causes repeated scans through its remaining bytes
 when it crosses many small chunks. This benefits all readers.
 
 This API is part of the unreleased 1.3.0 development line. Until that release
-is registered, consumers must pin a commit containing `CSV.Records`; the
+is registered, consumers must pin a commit containing the entry points they
+use, including `CSV.typedrecords` for the inferred view. The
 version number alone does not distinguish earlier 1.3.0 development snapshots.
 The intended registered compatibility floor is CSV 1.3.0.
 

@@ -575,6 +575,42 @@ bytes; keep the source byte vector or mapped file unchanged while views are
 in use. See the [release notes](release-notes.md) for development revision and
 compatibility requirements.
 
+### Inferred values at original record positions
+
+Use [`CSV.typedrecords`](@ref) to look up a source record and recover the
+values that [`CSV.File`](@ref) would infer with the same explicit delimiter
+and quote settings. The first nonblank record supplies the header width.
+The view keeps the original numbering, so the header and blank records
+occupy slots that return `nothing`.
+
+```@example typedrecords
+using CSV
+
+text = "id;code;amount\n007;007;10.00\n\n008;late\n009;other;12.50;extra\n"
+records = CSV.Records(IOBuffer(text); delim=';')
+t = CSV.typedrecords(records)
+@assert t[1] === nothing && t[3] === nothing
+@assert t[2].record[3] == "10.00"
+@assert t[2, 3] === 10.0
+@assert t[2, 1] == 7 && t[2, 2] == "007"
+@assert t[4].rownumber == 2 && length(t[4].values) == 2
+@assert ismissing(t[4, 3])
+@assert length(t[5].values) == 3 && t[5].record[4] == "extra"
+[(row.record.number, row.rownumber, collect(row.values)) for row in t if row !== nothing]
+```
+
+The later text `late` makes the whole `code` column text, preserving the
+leading zeros in `"007"`. Build the view from the complete input even when
+you need only one row. The view uses the default table inference rules and
+does not apply custom types, missing strings, or row selection.
+
+Iterate `row.values` to visit just the fields present within the header
+width. The view reuses the record index and decodes each value on access.
+Looking up an absent trailing field with `t[i, j]` returns `missing`.
+Requesting every column of every row explicitly costs time per lookup, even
+for absent fields. Fields past the header width are available as text or
+`missing` in `row.record`.
+
 ## Tables.Scan pushdown
 
 `CSV.File` accepts `scan=Tables.Scan(...)` (Tables.jl 1.14 or later).

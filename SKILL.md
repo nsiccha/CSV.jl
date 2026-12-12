@@ -27,6 +27,15 @@ behavior (`CSV.ParseError`).
 Text columns use `DataStrings.DataString` by default. Pass `stringtype=String` when
 the result must own each string. Pooling is independent and is off by default.
 
+Use `records = CSV.Records(source; delim=',')` for lossless, variable-width
+records with byte and line ranges. For the default table reader's inferred
+values, build `t = CSV.typedrecords(records)` from the full source with the
+same dialect. Index by source record number. The first nonblank record is
+the header. It and blank records return `nothing`. Each data row exposes
+`row.record`, its table `row.rownumber`, and `row.values` for present fields
+within the header width. Use `t[i, j]` for missing trailing fields and
+`row.record` for extra fields. Pin a revision containing the API until release.
+
 For repository work, read `AGENTS.md` before editing.
 
 For exact numeric columns, load DataDecimals and supply

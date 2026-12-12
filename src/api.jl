@@ -1390,6 +1390,116 @@ function Records(source; delim::Union{Char, String}=',', quoted::Bool=true,
     end
     return Records(records)
 end
+
+# The live set for column j is a subset of the live set for j - 1. Compact
+# only our private row numbers. The filter visits each record once per
+# actual field and at most once more when it falls out of the set.
+struct _RecordRows
+    records::Records
+    indices::Vector{Int}
+end
+
+function _settlecolumnfrom(::Type{T}, buf::Vector{UInt8}, rows::_RecordRows, j::Int,
+                           opts::ValueOpts, requested::Bool, sawmissing::Bool, cursor::Int,
+                           maxlen::Int) where {T}
+    scratch = _scratchfor(opts)
+    for k in cursor:length(rows.indices)
+        r = rows.records[rows.indices[k]]
+        pos, len = fieldspan(r.chunk, r.localrow, j)::Tuple{Int, Int}
+        nexttype, sawmissing, maxlen = _settlecell(T, buf, pos, len, opts, scratch,
+                                                   requested, sawmissing, maxlen)
+        nexttype === T || return nexttype, sawmissing, k, maxlen
+    end
+    return T, sawmissing, length(rows.indices) + 1, maxlen
+end
+
+struct _RecordValues <: AbstractVector{Any}
+    record::Record
+    types::Vector{Type}
+end
+
+Base.size(v::_RecordValues) = (min(length(v.record), length(v.types)),)
+Base.IndexStyle(::Type{_RecordValues}) = IndexLinear()
+function Base.getindex(v::_RecordValues, j::Int)
+    @boundscheck checkbounds(v, j)
+    r = v.record
+    pos, len = fieldspan(r.chunk, r.localrow, j)::Tuple{Int, Int}
+    len == 0 && return missing
+    return _lazyvalue(v.types[j], r.data, pos, len)
+end
+
+struct _TypedRecord
+    record::Record
+    rownumber::Int
+    values::_RecordValues
+end
+
+struct _TypedRecords
+    records::Records
+    rownumbers::Vector{Int}
+    types::Vector{Type}
+end
+
+Base.length(t::_TypedRecords) = length(t.records)
+Base.firstindex(t::_TypedRecords) = firstindex(t.records)
+Base.lastindex(t::_TypedRecords) = lastindex(t.records)
+Base.firstindex(t::_TypedRecords, d::Int) = 1
+Base.lastindex(t::_TypedRecords, d::Int) = d == 2 ? length(t.types) : lastindex(t.records, d)
+Base.eachindex(t::_TypedRecords) = eachindex(t.records)
+Base.eltype(::Type{_TypedRecords}) = Union{Nothing, _TypedRecord}
+Base.iterate(t::_TypedRecords, i::Int=1) = i > length(t) ? nothing : (t[i], i + 1)
+
+function Base.getindex(t::_TypedRecords, i::Int)
+    n = t.rownumbers[i]
+    n == 0 && return nothing
+    r = t.records[i]
+    return _TypedRecord(r, n, _RecordValues(r, t.types))
+end
+
+function Base.getindex(t::_TypedRecords, i::Int, j::Int)
+    checkbounds(t.types, j)
+    row = t[i]
+    row === nothing && return nothing
+    return j > length(row.values) ? missing : row.values[j]
+end
+
+function typedrecords(records::Records)
+    rownumbers = zeros(Int, length(records))
+    indices = Int[]
+    width = 0
+    for (i, r) in enumerate(records)
+        # All spans below are interpreted against one shared source buffer.
+        r.data === first(records).data || throw(ArgumentError("records must share one source"))
+        sp = fieldspan(r.chunk, r.localrow, 1)::Tuple{Int, Int}
+        _emptyrow(r.data.buf, r.chunk, length(r), sp) && continue
+        if width == 0
+            width = length(r)  # first nonempty record supplies the header
+        else
+            push!(indices, i)
+            rownumbers[i] = length(indices)
+        end
+    end
+
+    types = fill!(Vector{Type}(undef, width), Missing)
+    isempty(indices) && return _TypedRecords(records, rownumbers, types)
+    data = first(records).data
+    total = length(indices)
+    count = min(total, _defaultnsample(total))
+    for k in 1:count
+        r = records[indices[_samplerow(k, count, total)]]
+        sampledetect!(types, data.buf, r.chunk, r.localrow, min(width, length(r)),
+                      data.opts, nothing)
+    end
+    rows = _RecordRows(records, indices)
+    for j in 1:width
+        filter!(i -> length(records[i]) >= j, indices)
+        isempty(indices) && break
+        T = first(_settlecolumn(types[j], data.buf, rows, j, data.opts, false, false, 0, 1))
+        types[j] = T === String ? DataString : T
+    end
+    return _TypedRecords(records, rownumbers, types)
+end
+
 _sourceprovenance(source, i::Int) =
     source isa AbstractString ? String(source) : "<source $i>"
 
@@ -2533,7 +2643,10 @@ function Base.getindex(c::LazyColumn, i::Int)
     return _lazyvalue(c, pos, len)
 end
 
-@inline function _lazyvalue(c::LazyColumn{ELT, T}, pos::Int, len::Int) where {ELT, T}
+@inline _lazyvalue(c::LazyColumn{ELT, T}, pos::Int, len::Int) where {ELT, T} =
+    _lazyvalue(T, c, pos, len)
+
+@inline function _lazyvalue(::Type{T}, c, pos::Int, len::Int) where {T}
     cpos, clen, esc, st = cellcontent(c.buf, pos, len, c.opts)
     st == CELL_MISSING && return missing
     if _stringsink(T)

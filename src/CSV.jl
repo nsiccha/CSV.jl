@@ -3,7 +3,8 @@
 
 Fast, flexible reading and writing of delimited text.
 
-Reading — `CSV.File`, `CSV.read`, `CSV.lazy`, `CSV.Rows`, `CSV.Chunks`, `CSV.Records`.
+Reading — `CSV.File`, `CSV.read`, `CSV.lazy`, `CSV.Rows`, `CSV.Chunks`, `CSV.Records`,
+`CSV.typedrecords`.
 Writing — `CSV.write`, `CSV.RowWriter`.
 Diagnostics — `CSV.problems`, `CSV.Problem`, `CSV.ParseError`.
 
@@ -228,6 +229,25 @@ decompression, and start at the supplied stream's current position. They are
 not compressed-file offsets or absolute offsets in a previously consumed stream.
 """ Record
 @doc """
+    CSV.typedrecords(records::CSV.Records)
+
+Infer column types over the complete input using the default [`CSV.File`](@ref)
+rules and the delimiter and quote settings of [`CSV.Records`](@ref). The first
+nonblank record supplies the header width. Indexing and iteration keep one
+slot per source record, returning `nothing` for the header and blank records.
+
+For `t = CSV.typedrecords(records)`, a data row `t[i]` exposes the original
+`record`, its one-based table `rownumber`, and a read-only vector `values`.
+This vector decodes only the fields present within the header width. Use
+`t[i, j]` to get `missing` for a short row's absent field, or `nothing` for a
+skipped record. Column indices outside the header width throw `BoundsError`.
+Extra fields remain available through `records[i]`.
+
+The view reuses the validated source and index. Construction visits actual
+fields and needs additional storage proportional to record count and header
+width. Keep the source unchanged for the lifetime of the view and its values.
+""" typedrecords
+@doc """
     CSV.Chunks(source; ntasks=Threads.nthreads(), chunkbytes=nothing, keywords...)
 
 Iterate a source as [`CSV.File`](@ref CSV.File) batches that all have the
@@ -325,7 +345,7 @@ writes with the same keywords.
 # call it through the `CSV` namespace.
 @static if VERSION >= v"1.11"
     Core.eval(@__MODULE__, Expr(:public, :File, :lazy, :LazyFile, :Rows,
-                                :Chunks, :Records, :Record, :read, :problems, :Problem,
+                                :Chunks, :Records, :Record, :typedrecords, :read, :problems, :Problem,
                                 :ParseError, :write, :RowWriter))
 end
 

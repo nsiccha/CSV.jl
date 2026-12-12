@@ -31,6 +31,7 @@ CSV.Chunks
 ```@docs
 CSV.Records
 CSV.Record
+CSV.typedrecords
 ```
 
 ## Writing
