@@ -1,5 +1,15 @@
 using Test, CSV, DataStrings, CodecZlib, Tables, Random
 
+@testset "qualified record API" begin
+    @test only(CSV.Records(IOBuffer("x"))) isa CSV.Record
+    for name in (:Record, :Records)
+        @test !Base.isexported(CSV, name)
+        @static if VERSION >= v"1.11"
+            @test Base.ispublic(CSV, name)
+        end
+    end
+end
+
 @testset "lossless ragged records" begin
     raw = "\ufeffpreamble\r\n\r\na;\"\";;\r\n\"multi\r\nline\";\"say \"\"hi\"\"\"\nrepeat;1\nrepeat;1\ntail"
     expected = [Any["preamble"], Any[missing], Any["a", "", missing, missing],
@@ -87,6 +97,47 @@ end
         e
     end
     @test err.problem.kind == :unclosed_quote
+end
+
+@testset "record quotes take precedence over padding" begin
+    function recorderror(raw; opts...)
+        try
+            CSV.Records(IOBuffer(raw); opts...)
+        catch e
+            e isa CSV.ParseError || rethrow()
+            p = e.problem
+            return (p.kind, p.row, p.col, p.pos)
+        end
+        return nothing
+    end
+
+    for q in (' ', '\t'), fastindex in (false, true), chunkbytes in (1, 1 << 23)
+        opts = (; fastindex, chunkbytes, ntasks=2)
+        pad = q == ' ' ? '\t' : ' '
+        for dialect in ((; quotechar=q), (; openquotechar=q, closequotechar=']'))
+            for raw in ("ok\n$(q)abc\nx,y\n", "ok\n$pad$q", "ok\n$q$(repeat("a", 70))\r\nx,y")
+                @test recorderror(raw; opts..., dialect...) == (:unclosed_quote, 2, 1, 4)
+            end
+        end
+        @test recorderror("ok\n$(q)abc$(q)tail"; quotechar=q, opts...) ==
+              (:invalid_quoted_field, 2, 1, 4)
+        # A bare quote in an earlier field still wins over an unclosed one.
+        @test recorderror("ok,a$q\n$(q)open"; quotechar=q, opts...) ==
+              (:invalid_quoted_field, 1, 2, 4)
+
+        raw = "$pad$(q)a,b\nc$q$pad,$q$q,,a\n"
+        r = only(CSV.Records(IOBuffer(raw); quotechar=q, opts...))
+        @test isequal(collect(r), ["a,b\nc", "", missing, "a"])
+        @test r.lines == 1:2
+        @test r.bytes == 1:ncodeunits(raw)
+        @test only(CSV.Records(IOBuffer("$(q)a$q$(q)b$q"); quotechar=q, opts...)) == ["a$(q)b"]
+        @test only(CSV.Records(IOBuffer("$(q)a,b]"); openquotechar=q,
+                               closequotechar=']', opts...)) == ["a,b"]
+        @test only(CSV.Records(IOBuffer("[a,b$q"); openquotechar='[',
+                               closequotechar=q, opts...)) == ["a,b"]
+        @test only(CSV.Records(IOBuffer("a$(q)b"); delim=q, opts...)) == ["a", "b"]
+        @test only(CSV.Records(IOBuffer("$(q)a"); quoted=false, quotechar=q, opts...)) == ["$(q)a"]
+    end
 end
 
 @testset "record sources and retained values" begin

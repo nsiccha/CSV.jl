@@ -182,7 +182,8 @@ does not add another record. An empty source (or only a UTF-8 BOM) has no record
 `String`, defaulting to comma; it is never detected. Quote options are
 `quoted=true`, `quotechar='"'`, `openquotechar`, `closequotechar`, and
 `escapechar` (the closing quote by default). Spaces/tabs outside a quoted
-field are structural; other whitespace is retained. Comments and missing-value
+field are structural. A configured space or tab quote takes precedence over
+that padding. Other whitespace is retained. Comments and missing-value
 spellings have no special meaning. Use `quoted=false` for literal quote bytes.
 
 Construction validates the whole source and throws [`CSV.ParseError`](@ref)
@@ -324,7 +325,7 @@ writes with the same keywords.
 # call it through the `CSV` namespace.
 @static if VERSION >= v"1.11"
     Core.eval(@__MODULE__, Expr(:public, :File, :lazy, :LazyFile, :Rows,
-                                :Chunks, :read, :problems, :Problem,
+                                :Chunks, :Records, :Record, :read, :problems, :Problem,
                                 :ParseError, :write, :RowWriter))
 end
 
