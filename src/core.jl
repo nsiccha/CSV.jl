@@ -1126,12 +1126,30 @@ Base.IndexStyle(::Type{Record}) = IndexLinear()
 Base.propertynames(::Record, private::Bool=false) =
     private ? fieldnames(Record) : (:source, :number, :bytes, :lines)
 
+# Validation and field access must agree with the scanner: a space or tab
+# used as a quote is syntax before it can be padding. Keep unquoted spans intact.
+@inline function _recordcontent(buf::Vector{UInt8}, pos::Int, len::Int, vo::ValueOpts)
+    if vo.quoted
+        i, j = pos, pos + len - 1
+        @inbounds while i <= j && _isot(buf[i]) && buf[i] != vo.oq
+            i += 1
+        end
+        @inbounds if i <= j && buf[i] == vo.oq
+            while j > i && _isot(buf[j]) && buf[j] != vo.cq
+                j -= 1
+            end
+            return findcontent(buf, i, j, vo.oq, vo.cq, vo.e)
+        end
+    end
+    return (pos, len, false, Parsers.RC_OK)
+end
+
 function Base.getindex(r::Record, j::Int)
     @boundscheck checkbounds(r, j)
     pos, len = fieldspan(r.chunk, r.localrow, j)::Tuple{Int, Int}
+    len == 0 && return missing
     buf, vo = r.data.buf, r.data.opts
-    cpos, clen, escaped, disposition = cellcontent(buf, pos, len, vo)
-    disposition == CELL_MISSING && return missing
+    cpos, clen, escaped, _ = _recordcontent(buf, pos, len, vo)
     # Construction validates every field before publishing any record boundary.
     if escaped
         decoded = _unescape_bytes(buf, Int64(cpos), Int32(clen), vo.e, vo.cq)
@@ -1144,21 +1162,17 @@ function _validaterecord(r::Record)
     buf, vo = r.data.buf, r.data.opts
     for j in eachindex(r)
         pos, len = fieldspan(r.chunk, r.localrow, j)::Tuple{Int, Int}
-        _, _, _, disposition = cellcontent(buf, pos, len, vo)
-        if disposition == CELL_BADQUOTE
-            unclosed = r.chunk.unclosedquote && r.localrow == totalrows(r.chunk) &&
-                       j == length(r)
+        cpos, _, _, rc = _recordcontent(buf, pos, len, vo)
+        unclosed = r.chunk.unclosedquote && r.localrow == totalrows(r.chunk) && j == length(r)
+        if unclosed || rc != Parsers.RC_OK
             kind = unclosed ? :unclosed_quote : :invalid_quoted_field
             throw(ParseError(Problem(r.number, j, pos, kind,
                                    "malformed quoting in CSV record"), 1, r.source))
         end
-        if vo.quoted && len > 0
-            first, last = _trimblanks(buf, pos, pos + len - 1)
-            if first <= last && buf[first] != vo.oq &&
-               _containsbyte(buf, first, last, vo.oq)
-                throw(ParseError(Problem(r.number, j, pos, :invalid_quoted_field,
-                                       "quote inside an unquoted field"), 1, r.source))
-            end
+        # Only unquoted content starts at the raw field position.
+        if vo.quoted && cpos == pos && _containsbyte(buf, pos, pos + len - 1, vo.oq)
+            throw(ParseError(Problem(r.number, j, pos, :invalid_quoted_field,
+                                   "quote inside an unquoted field"), 1, r.source))
         end
     end
     return r
