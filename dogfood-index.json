@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "prepared_at": "2026-12-12T21:39:34Z",
+  "prepared_at": "2026-12-19T21:36:46Z",
   "line": {
     "repo": "nsiccha/CSV.jl",
     "ref": "dogfood",
-    "sha": "344a28de93cf10d97aa79944e691cab4395b405a"
+    "sha": "1f92a324ee88006abf2819d1104f113600060529"
   },
   "upstream": {
     "repo": "JuliaData/CSV.jl",
@@ -33,12 +33,13 @@
       "requires": [],
       "validation": [
         {
-          "base": "02ef28ae66b48365c6f3e8e0b528f22113c4e2e3",
+          "base": "1f92a324ee88006abf2819d1104f113600060529",
           "tests": [
+            "test/kernel.jl",
             "test/records.jl"
           ],
           "result": "passed",
-          "detail": "573 checks passed across the record API, source preservation and ragged record tests. The subsequent upstream merge changes documentation only. Tested with a patched Julia 1.10.12 build.",
+          "detail": "132,881 checks passed across the parser and the record API. Tested with a patched Julia 1.10.12 build.",
           "julia": "1.10.12"
         }
       ]
@@ -62,12 +63,43 @@
       "requires": [],
       "validation": [
         {
-          "base": "02ef28ae66b48365c6f3e8e0b528f22113c4e2e3",
+          "base": "1f92a324ee88006abf2819d1104f113600060529",
           "tests": [
+            "test/kernel.jl",
             "test/records.jl"
           ],
           "result": "passed",
-          "detail": "573 checks passed across the record API, source preservation and ragged record tests. The subsequent upstream merge changes documentation only. Tested with a patched Julia 1.10.12 build.",
+          "detail": "132,881 checks passed across the parser and the record API. Tested with a patched Julia 1.10.12 build.",
+          "julia": "1.10.12"
+        }
+      ]
+    },
+    {
+      "id": "ragged-inference",
+      "title": "Infer column types over ragged records",
+      "summary": "Type inference through a rectangular table has to pad short records first. The record reader now infers values from the fields present in the input and keeps the data row number beside each source record.",
+      "role": "fix",
+      "upstream_refs": [],
+      "draft": null,
+      "fix": {
+        "originals": [
+          "a7393d6281c8434d6f3cbc4cb9c1b6b26fb230fe"
+        ],
+        "commits": []
+      },
+      "depends_on": [
+        "lossless-records"
+      ],
+      "requires": [],
+      "validation": [
+        {
+          "base": "1f92a324ee88006abf2819d1104f113600060529",
+          "tests": [
+            "test/kernel.jl",
+            "test/records.jl"
+          ],
+          "result": "passed",
+          "detail": "132,881 checks passed across the parser and the record API. Tested with a patched Julia 1.10.12 build.",
           "julia": "1.10.12"
         }
       ]
