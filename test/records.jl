@@ -66,6 +66,9 @@ end
                openquotechar='[', closequotechar=']')
     checktyped("n;s\n 1 ;\"hi\\\"!\"\n; \n\n2;NA\n"; delim=';', escapechar='\\')
     checktyped("s\n\"\"\n\ntext\n \n"; quoted=false)
+    for q in (' ', '\t')
+        checktyped("n,s\n$(q)1$q,$(q)x,y$q\n2,$(q)a$q$(q)b$q\n\n,$q$q\n"; quotechar=q)
+    end
     checktyped("id,flag,time,big\n1,true,07:50:05,9223372036854775808\n2,false,12:00:00,-1\n")
 
     # These conflicts miss the sample. Widening a timestamp to microseconds
@@ -160,6 +163,8 @@ end
     @test_throws ArgumentError CSV.Records(IOBuffer("x"); ntasks=0)
     @test_throws ArgumentError CSV.Records(IOBuffer("x"); chunkbytes=0)
     @test_throws MethodError CSV.Records(IOBuffer("x"); header=false)
+    # Records come only from a validated source, never from loose records.
+    @test_throws MethodError CSV.Records(collect(CSV.Records(IOBuffer("x"))))
 end
 
 @testset "record errors are source ordered" begin
@@ -227,6 +232,40 @@ end
                                closequotechar=q, opts...)) == ["a,b"]
         @test only(CSV.Records(IOBuffer("a$(q)b"); delim=q, opts...)) == ["a", "b"]
         @test only(CSV.Records(IOBuffer("$(q)a"); quoted=false, quotechar=q, opts...)) == ["$(q)a"]
+    end
+end
+
+@testset "a space or tab quote is syntax in every reader" begin
+    for q in (' ', '\t')
+        pad = q == ' ' ? '\t' : ' '
+        raw = "n,s,e,t\n$(q)1$q,$pad$(q)x,y$q$pad,$(q)a$q$(q)b$q,$q$q\n2,x,,NA\n"
+        expected = [Any[1, "x,y", "a$(q)b", ""], Any[2, "x", missing, "NA"]]
+        opts = (; delim=',', quotechar=q)
+        cells(t) = [Any[Tables.getcolumn(r, j) for j in 1:4] for r in Tables.rows(t)]
+        for parallel in (false, true)
+            @test isequal(cells(CSV.File(IOBuffer(raw); parallel, opts...)), expected)
+        end
+        @test isequal(cells(CSV.lazy(IOBuffer(raw); types=Dict(:n => Int), opts...)), expected)
+        @test isequal(reduce(vcat, cells.(CSV.Chunks(IOBuffer(raw); opts...))), expected)
+        schema = Tables.Schema((:n, :s, :e, :t), (Int, String, Union{Missing, String}, String))
+        @test isequal(cells(CSV.File(IOBuffer(raw); schema, opts...)), expected)
+        @test isequal([collect(Any, (r[j] for j in 1:4)) for r in CSV.Rows(IOBuffer(raw); opts...)],
+                      [Any["1", "x,y", "a$(q)b", ""], Any["2", "x", missing, "NA"]])
+        t = CSV.typedrecords(CSV.Records(IOBuffer(raw); opts...))
+        @test isequal([Any[t[i, j] for j in 1:4] for i in 2:3], expected)
+
+        f = CSV.File(IOBuffer("a,b\n$q$(pad)x$pad$q,$(q)NA$q\n$(pad)y$pad,NA\n");
+                     stripwhitespace=true, missingstring="NA", opts...)
+        @test f.a == ["x", "y"] && all(ismissing, f.b)
+        for (field, oq, cq) in (("$(q)a,b]", q, ']'), ("[a,b$q", '[', q))
+            f = CSV.File(IOBuffer("s\n$field\n"); delim=',', openquotechar=oq, closequotechar=cq)
+            @test f.s == ["a,b"]
+        end
+        table = (; s=["x,y", "p$(q)r", "", "$(q)z", "line\nline"], n=1:5)
+        io = IOBuffer()
+        CSV.write(io, table; quotechar=q)
+        f = CSV.File(take!(io); opts...)
+        @test f.s == table.s && f.n == table.n
     end
 end
 

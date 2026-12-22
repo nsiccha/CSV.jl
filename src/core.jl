@@ -635,16 +635,13 @@ and blanks inside quotes are stripped as content (`"  x  "` → `x`).
 @inline function cellcontent(buf::Vector{UInt8}, pos::Int, len::Int, vo::ValueOpts)
     i, j = pos, pos + len - 1
     @inbounds begin
-        if vo.stripws
-            while i <= j && _isot(buf[i]); i += 1; end
-            while j >= i && _isot(buf[j]); j -= 1; end
-        end
-        i > j && return (i, 0, false, CELL_MISSING)
         if vo.quoted
+            # As in the scanners, a space or tab that is a quote is syntax
+            # before it can be padding.
             ii, jj = i, j
-            while ii <= jj && _isot(buf[ii]); ii += 1; end
+            while ii <= jj && _isot(buf[ii]) && buf[ii] != vo.oq; ii += 1; end
             if ii <= jj && buf[ii] == vo.oq
-                while jj > ii && _isot(buf[jj]); jj -= 1; end
+                while jj > ii && _isot(buf[jj]) && buf[jj] != vo.cq; jj -= 1; end
                 cpos, clen, esc, rc = findcontent(buf, ii, jj, vo.oq, vo.cq, vo.e)
                 rc == Parsers.RC_OK || return (cpos, clen, esc, CELL_BADQUOTE)
                 if vo.stripws
@@ -665,6 +662,11 @@ and blanks inside quotes are stripped as content (`"  x  "` → `x`).
                 return (cpos, clen, esc, CELL_VALUE)
             end
         end
+        if vo.stripws
+            while i <= j && _isot(buf[i]); i += 1; end
+            while j >= i && _isot(buf[j]); j -= 1; end
+        end
+        i > j && return (i, 0, false, CELL_MISSING)
         _matchsentinel(buf, i, j, vo) &&
             return (i, 0, false, CELL_MISSING)
         return (i, j - i + 1, false, CELL_VALUE)
@@ -1126,45 +1128,21 @@ Base.IndexStyle(::Type{Record}) = IndexLinear()
 Base.propertynames(::Record, private::Bool=false) =
     private ? fieldnames(Record) : (:source, :number, :bytes, :lines)
 
-# Validation and field access must agree with the scanner: a space or tab
-# used as a quote is syntax before it can be padding. Keep unquoted spans intact.
-@inline function _recordcontent(buf::Vector{UInt8}, pos::Int, len::Int, vo::ValueOpts)
-    if vo.quoted
-        i, j = pos, pos + len - 1
-        @inbounds while i <= j && _isot(buf[i]) && buf[i] != vo.oq
-            i += 1
-        end
-        @inbounds if i <= j && buf[i] == vo.oq
-            while j > i && _isot(buf[j]) && buf[j] != vo.cq
-                j -= 1
-            end
-            return findcontent(buf, i, j, vo.oq, vo.cq, vo.e)
-        end
-    end
-    return (pos, len, false, Parsers.RC_OK)
-end
-
+# Construction validates every field before publishing any record boundary, so
+# the lazy columns' text decoding never meets malformed quoting here.
 function Base.getindex(r::Record, j::Int)
     @boundscheck checkbounds(r, j)
     pos, len = fieldspan(r.chunk, r.localrow, j)::Tuple{Int, Int}
-    len == 0 && return missing
-    buf, vo = r.data.buf, r.data.opts
-    cpos, clen, escaped, _ = _recordcontent(buf, pos, len, vo)
-    # Construction validates every field before publishing any record boundary.
-    if escaped
-        decoded = _unescape_bytes(buf, Int64(cpos), Int32(clen), vo.e, vo.cq)
-        return _compactview(decoded, 1, length(decoded))
-    end
-    return _compactview(buf, cpos, clen)
+    return _lazyvalue(DataString, r.data, pos, len)
 end
 
 function _validaterecord(r::Record)
     buf, vo = r.data.buf, r.data.opts
     for j in eachindex(r)
         pos, len = fieldspan(r.chunk, r.localrow, j)::Tuple{Int, Int}
-        cpos, _, _, rc = _recordcontent(buf, pos, len, vo)
+        cpos, _, _, st = cellcontent(buf, pos, len, vo)
         unclosed = r.chunk.unclosedquote && r.localrow == totalrows(r.chunk) && j == length(r)
-        if unclosed || rc != Parsers.RC_OK
+        if unclosed || st == CELL_BADQUOTE
             kind = unclosed ? :unclosed_quote : :invalid_quoted_field
             throw(ParseError(Problem(r.number, j, pos, kind,
                                    "malformed quoting in CSV record"), 1, r.source))
@@ -1176,6 +1154,15 @@ function _validaterecord(r::Record)
         end
     end
     return r
+end
+
+# The bytes of one row with its terminator. The row's last event ends it, and
+# after assembly the event's kind is the terminator's width; at the end of the
+# input that width can reach past the buffer.
+function _rowbytes(ci::ChunkIndex, localrow::Int, len::Int)
+    event = ci.tape[Int(ci.rowfirst[localrow + 1]) - 1]
+    nextrow = ci.start + Int(event >> 2) + Int(event & 0x03)
+    return ci.start + Int(ci.rowstartrel[localrow]):min(len, nextrow - 1)
 end
 
 # Count physical lines once, in source order. This is deliberately independent
@@ -3471,12 +3458,6 @@ function Base.show(io::IO, t::ParsedTable)
     isempty(t.problems) || print(io, "\n  ($(length(t.problems)) problem(s) recorded)")
 end
 
-_defaultnsample(total::Int) = clamp(total >> 6, 8, 128)
-
-# Exact integer interpolation includes both ends without duplicates.
-_samplerow(k::Int, count::Int, total::Int) =
-    count == 1 ? 1 : 1 + Int(widemul(k - 1, total - 1) ÷ (count - 1))
-
 # Read up to `nsample` rows at even positions across the full input. This checks
 # both early and late rows before value parsing starts.
 function sampletypes(buf::Vector{UInt8}, chunks::Vector{ChunkIndex}, ncols::Int,
@@ -3493,7 +3474,9 @@ function sampletypes(buf::Vector{UInt8}, chunks::Vector{ChunkIndex}, ncols::Int,
     types = fill(Missing, ncols)
     count = min(total, nsample)
     for k in 1:count
-        gr = _samplerow(k, count, total)
+        # Exact integer interpolation includes both ends without duplicates.
+        gr = count == 1 ? 1 :
+             1 + Int(widemul(k - 1, total - 1) ÷ (count - 1))
         ci, lr = locate(chunks, gr)
         sampledetect!(types, buf, ci, lr, ncols, opts, selected, sawmissing, colopts)
     end
@@ -3528,7 +3511,7 @@ function sampletypesrows(buf::Vector{UInt8}, chunks::Vector{ChunkIndex}, rowbase
     total == 0 && return types
     count = min(total, nsample)
     for k in 1:count
-        gr = qrows[_samplerow(k, count, total)]
+        gr = qrows[count == 1 ? 1 : 1 + Int(widemul(k - 1, total - 1) ÷ (count - 1))]
         # locate via the precomputed bases (all chunks are indexed on this path)
         ki = searchsortedlast(rowbases0, gr - 1)
         ci = chunks[ki]
@@ -4101,14 +4084,14 @@ Base.@nospecializeinfer function _parse(buf::Vector{UInt8}, d::Dialect, baseopts
         if rowmask === nothing
             probechunks = ChunkIndex[ci for ci in chunks if nrows(ci) > 0]
             probetotal = sum(nrows, probechunks; init=0)
-            ns = nsample === nothing ? _defaultnsample(probetotal) : nsample
+            ns = nsample === nothing ? clamp(probetotal >> 6, 8, 128) : nsample
             inferred = sampletypes(buf, probechunks, ncols, opts; nsample=max(ns, 1), selected,
                                    sawmissing, colopts=columnopts, maxrows=limit)
         else
             # inference reflects the rows that will actually be output: a
             # masked-out malformed value must not promote a qualifying column
             qrows = findall(rowmask)
-            ns = nsample === nothing ? _defaultnsample(length(qrows)) : nsample
+            ns = nsample === nothing ? clamp(length(qrows) >> 6, 8, 128) : nsample
             inferred = sampletypesrows(buf, chunks, rowbases0, qrows, ncols, opts, selected;
                                        nsample=max(ns, 1), sawmissing, colopts=columnopts)
         end
