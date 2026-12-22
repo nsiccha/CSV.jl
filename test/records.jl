@@ -160,6 +160,8 @@ end
     @test_throws ArgumentError CSV.Records(IOBuffer("x"); ntasks=0)
     @test_throws ArgumentError CSV.Records(IOBuffer("x"); chunkbytes=0)
     @test_throws MethodError CSV.Records(IOBuffer("x"); header=false)
+    # Records come only from a validated source, never from loose records.
+    @test_throws MethodError CSV.Records(collect(CSV.Records(IOBuffer("x"))))
 end
 
 @testset "record errors are source ordered" begin

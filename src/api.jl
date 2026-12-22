@@ -1343,7 +1343,7 @@ _sourcename(source) = source isa AbstractString ? String(source) : "<$(nameof(ty
 
 struct Records <: AbstractVector{Record}
     records::Vector{Record}
-    Records(records::Vector{Record}) = new(records)
+    data::RecordData            # the one source every record's spans refer to
 end
 
 Base.size(rs::Records) = size(rs.records)
@@ -1380,15 +1380,13 @@ function Records(source; delim::Union{Char, String}=',', quoted::Bool=true,
     line = 1
     for ci in bi.chunks, row in 1:totalrows(ci)
         number += 1
-        firstbyte = ci.start + Int(ci.rowstartrel[row])
-        event = ci.tape[Int(ci.rowfirst[row + 1]) - 1]
-        nextbyte = min(length(buf) + 1, ci.start + Int(event >> 2) + Int(event & 0x03))
-        lastline, nextline = _recordlines(buf, firstbyte, nextbyte - 1, line)
-        r = Record(name, number, firstbyte:nextbyte-1, line:lastline, data, ci, row)
+        bytes = _rowbytes(ci, row, length(buf))
+        lastline, nextline = _recordlines(buf, first(bytes), last(bytes), line)
+        r = Record(name, number, bytes, line:lastline, data, ci, row)
         records[number] = _validaterecord(r)
         line = nextline
     end
-    return Records(records)
+    return Records(records, data)
 end
 
 # The live set for column j is a subset of the live set for j - 1. Compact
@@ -1402,6 +1400,8 @@ end
 function _settlecolumnfrom(::Type{T}, buf::Vector{UInt8}, rows::_RecordRows, j::Int,
                            opts::ValueOpts, requested::Bool, sawmissing::Bool, cursor::Int,
                            maxlen::Int) where {T}
+    # Only the type is wanted here, and text is the widest one.
+    T === String && return T, sawmissing, cursor, maxlen
     scratch = _scratchfor(opts)
     for k in cursor:length(rows.indices)
         r = rows.records[rows.indices[k]]
@@ -1464,14 +1464,13 @@ function Base.getindex(t::_TypedRecords, i::Int, j::Int)
 end
 
 function typedrecords(records::Records)
+    buf, opts = records.data.buf, records.data.opts
     rownumbers = zeros(Int, length(records))
     indices = Int[]
     width = 0
     for (i, r) in enumerate(records)
-        # All spans below are interpreted against one shared source buffer.
-        r.data === first(records).data || throw(ArgumentError("records must share one source"))
         sp = fieldspan(r.chunk, r.localrow, 1)::Tuple{Int, Int}
-        _emptyrow(r.data.buf, r.chunk, length(r), sp) && continue
+        _emptyrow(buf, r.chunk, length(r), sp) && continue
         if width == 0
             width = length(r)  # first nonempty record supplies the header
         else
@@ -1480,21 +1479,13 @@ function typedrecords(records::Records)
         end
     end
 
+    # Every present field is checked, so no sample is needed to seed the types.
     types = fill!(Vector{Type}(undef, width), Missing)
-    isempty(indices) && return _TypedRecords(records, rownumbers, types)
-    data = first(records).data
-    total = length(indices)
-    count = min(total, _defaultnsample(total))
-    for k in 1:count
-        r = records[indices[_samplerow(k, count, total)]]
-        sampledetect!(types, data.buf, r.chunk, r.localrow, min(width, length(r)),
-                      data.opts, nothing)
-    end
     rows = _RecordRows(records, indices)
     for j in 1:width
         filter!(i -> length(records[i]) >= j, indices)
         isempty(indices) && break
-        T = first(_settlecolumn(types[j], data.buf, rows, j, data.opts, false, false, 0, 1))
+        T = first(_settlecolumn(Missing, buf, rows, j, opts, false, false, 0, 1))
         types[j] = T === String ? DataString : T
     end
     return _TypedRecords(records, rownumbers, types)

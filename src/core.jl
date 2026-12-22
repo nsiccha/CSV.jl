@@ -1178,6 +1178,15 @@ function _validaterecord(r::Record)
     return r
 end
 
+# The bytes of one row with its terminator. The row's last event ends it, and
+# after assembly the event's kind is the terminator's width; at the end of the
+# input that width can reach past the buffer.
+function _rowbytes(ci::ChunkIndex, localrow::Int, len::Int)
+    event = ci.tape[Int(ci.rowfirst[localrow + 1]) - 1]
+    nextrow = ci.start + Int(event >> 2) + Int(event & 0x03)
+    return ci.start + Int(ci.rowstartrel[localrow]):min(len, nextrow - 1)
+end
+
 # Count physical lines once, in source order. This is deliberately independent
 # of quoting: a newline inside a field advances the physical line too. CRLF
 # counts once; a record terminator belongs to the line it closes.
@@ -3471,12 +3480,6 @@ function Base.show(io::IO, t::ParsedTable)
     isempty(t.problems) || print(io, "\n  ($(length(t.problems)) problem(s) recorded)")
 end
 
-_defaultnsample(total::Int) = clamp(total >> 6, 8, 128)
-
-# Exact integer interpolation includes both ends without duplicates.
-_samplerow(k::Int, count::Int, total::Int) =
-    count == 1 ? 1 : 1 + Int(widemul(k - 1, total - 1) ÷ (count - 1))
-
 # Read up to `nsample` rows at even positions across the full input. This checks
 # both early and late rows before value parsing starts.
 function sampletypes(buf::Vector{UInt8}, chunks::Vector{ChunkIndex}, ncols::Int,
@@ -3493,7 +3496,9 @@ function sampletypes(buf::Vector{UInt8}, chunks::Vector{ChunkIndex}, ncols::Int,
     types = fill(Missing, ncols)
     count = min(total, nsample)
     for k in 1:count
-        gr = _samplerow(k, count, total)
+        # Exact integer interpolation includes both ends without duplicates.
+        gr = count == 1 ? 1 :
+             1 + Int(widemul(k - 1, total - 1) ÷ (count - 1))
         ci, lr = locate(chunks, gr)
         sampledetect!(types, buf, ci, lr, ncols, opts, selected, sawmissing, colopts)
     end
@@ -3528,7 +3533,7 @@ function sampletypesrows(buf::Vector{UInt8}, chunks::Vector{ChunkIndex}, rowbase
     total == 0 && return types
     count = min(total, nsample)
     for k in 1:count
-        gr = qrows[_samplerow(k, count, total)]
+        gr = qrows[count == 1 ? 1 : 1 + Int(widemul(k - 1, total - 1) ÷ (count - 1))]
         # locate via the precomputed bases (all chunks are indexed on this path)
         ki = searchsortedlast(rowbases0, gr - 1)
         ci = chunks[ki]
@@ -4101,14 +4106,14 @@ Base.@nospecializeinfer function _parse(buf::Vector{UInt8}, d::Dialect, baseopts
         if rowmask === nothing
             probechunks = ChunkIndex[ci for ci in chunks if nrows(ci) > 0]
             probetotal = sum(nrows, probechunks; init=0)
-            ns = nsample === nothing ? _defaultnsample(probetotal) : nsample
+            ns = nsample === nothing ? clamp(probetotal >> 6, 8, 128) : nsample
             inferred = sampletypes(buf, probechunks, ncols, opts; nsample=max(ns, 1), selected,
                                    sawmissing, colopts=columnopts, maxrows=limit)
         else
             # inference reflects the rows that will actually be output: a
             # masked-out malformed value must not promote a qualifying column
             qrows = findall(rowmask)
-            ns = nsample === nothing ? _defaultnsample(length(qrows)) : nsample
+            ns = nsample === nothing ? clamp(length(qrows) >> 6, 8, 128) : nsample
             inferred = sampletypesrows(buf, chunks, rowbases0, qrows, ncols, opts, selected;
                                        nsample=max(ns, 1), sawmissing, colopts=columnopts)
         end
