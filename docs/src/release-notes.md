@@ -10,7 +10,6 @@ of text or `missing`, with source-record number and byte/physical-line ranges.
 Quoted empty strings remain distinct from unquoted empty fields. The reader
 uses the shared structural index and validates quotes before returning records;
 storage grows with the actual input and fields, without rectangular padding.
-Existing table readers retain their behavior.
 
 `CSV.typedrecords(records)` adds an optional view of the values inferred by
 `CSV.File` with the same dialect. It keeps original record positions and
@@ -21,6 +20,12 @@ The shared index planner also bounds each range's boundary search and carries
 the next boundary back across ranges with no row ending. A very wide or quoted
 multiline record no longer causes repeated scans through its remaining bytes
 when it crosses many small chunks. This benefits all readers.
+
+A space or tab configured as a quote now quotes in every reader. The table
+readers found the end of such a field correctly, but took its quotes for
+padding and returned them as part of the text, with doubled quotes left in
+place. They now return the quoted content, as `CSV.Records` does. Reads with
+other quote characters are unaffected.
 
 This API is part of the unreleased 1.3.0 development line. Until that release
 is registered, consumers must pin a commit containing the entry points they

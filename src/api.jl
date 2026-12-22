@@ -1424,7 +1424,6 @@ function Base.getindex(v::_RecordValues, j::Int)
     @boundscheck checkbounds(v, j)
     r = v.record
     pos, len = fieldspan(r.chunk, r.localrow, j)::Tuple{Int, Int}
-    len == 0 && return missing
     return _lazyvalue(v.types[j], r.data, pos, len)
 end
 
