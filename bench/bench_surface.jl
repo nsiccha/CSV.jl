@@ -1,5 +1,5 @@
 # Breadth benchmark over the public option surface: File keyword axes, source
-# kinds, Rows, Chunks, lazy, Scan, read, and the writer's option axes.
+# kinds, Rows, Chunks, lazy, Scan, read, Records, and the writer's option axes.
 #
 #   julia --project=<env> -t8 bench_surface.jl LABEL [--quick] [--only=regex]
 #
@@ -194,6 +194,32 @@ runcase("chunks/pooled/pool_true",         () -> chunkcount(CSV.Chunks(bufpool; 
 runcase("chunks/strings/stringtype_String",() -> chunkcount(CSV.Chunks(bufstr; stringtype=String, on_error=:collect)), B(bufstr))
 runcase("chunks/strings/stringtype_Inline",() -> chunkcount(CSV.Chunks(bufstr; stringtype=InlineString, on_error=:collect)), B(bufstr))
 runcase("chunks/mixed/select_types",       () -> chunkcount(CSV.Chunks(bufmix; select=[:id, :ratio], types=Dict(:id=>Int32), on_error=:collect)), B(bufmix))
+
+# ---------------------------------------------------------------------------
+# ragged input: one record of `n` fields, then `n` records of two
+# ---------------------------------------------------------------------------
+function ragged(n)
+    rng, io = MersenneTwister(72431), IOBuffer()
+    println(io, join(rand(rng, 1:999, n), ','))
+    for _ in 1:n
+        println(io, rand(rng, 1:999), ",text")
+    end
+    return take!(io)
+end
+# The wide record crosses many planner ranges. Its size is fixed because a base
+# revision may search all of it again from every range.
+bufranges = ragged(16384)
+bufragged = ragged(MB * 2^20 ÷ 13)
+runcase("index/ragged/chunkbytes64",       () -> CSV.index(bufranges; chunkbytes=64), B(bufranges))
+if isdefined(CSV, :Records)      # a base revision may predate the record readers
+    fieldbytes(rs) = sum(r -> sum(x -> x === missing ? 0 : ncodeunits(x), r), rs)
+    records = CSV.Records(bufragged)
+    runcase("records/ragged/build",            () -> CSV.Records(bufragged), B(bufragged))
+    runcase("records/ragged/read",             () -> fieldbytes(records), B(bufragged))
+end
+if isdefined(CSV, :typedrecords)
+    runcase("records/ragged/typed",            () -> CSV.typedrecords(records), B(bufragged))
+end
 
 # ---------------------------------------------------------------------------
 # write
