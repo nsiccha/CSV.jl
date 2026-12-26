@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "prepared_at": "2026-12-19T21:36:46Z",
+  "prepared_at": "2026-12-26T19:19:45Z",
   "line": {
     "repo": "nsiccha/CSV.jl",
     "ref": "dogfood",
-    "sha": "1f92a324ee88006abf2819d1104f113600060529"
+    "sha": "2075b12bd31f3d068dedb6662798242c7680ebbf"
   },
   "upstream": {
     "repo": "JuliaData/CSV.jl",
@@ -41,21 +41,32 @@
           "result": "passed",
           "detail": "132,881 checks passed across the parser and the record API. Tested with a patched Julia 1.10.12 build.",
           "julia": "1.10.12"
+        },
+        {
+          "base": "2075b12bd31f3d068dedb6662798242c7680ebbf",
+          "tests": [
+            "test/kernel.jl",
+            "test/records.jl"
+          ],
+          "result": "passed",
+          "detail": "All 132,967 checks passed, including whitespace quotes and typed records. The benchmark was not run."
         }
       ]
     },
     {
       "id": "whitespace-quotes",
-      "title": "Recognize whitespace quote characters in lossless records",
-      "summary": "The lossless parser needs to respect quote characters that are themselves whitespace. The change also makes the record types public.",
+      "title": "Recognize space and tab quote characters in every CSV reader",
+      "summary": "A quote character can itself be whitespace. The scanner must recognize that character before skipping whitespace, including when a field crosses a chunk boundary.",
       "role": "fix",
       "upstream_refs": [],
       "draft": null,
       "fix": {
         "originals": [
-          "cfd507c1652fbcaf3a7ae3f6b210c092dec7c133"
+          "cfd507c1652fbcaf3a7ae3f6b210c092dec7c133",
+          "f2f33a6c655b32f35796431157a9827c715081d2"
         ],
-        "commits": []
+        "commits": [],
+        "why_together": "The original change covers lossless records. The follow-up applies the same space and tab quoting rules in every reader."
       },
       "depends_on": [
         "lossless-records"
@@ -71,6 +82,15 @@
           "result": "passed",
           "detail": "132,881 checks passed across the parser and the record API. Tested with a patched Julia 1.10.12 build.",
           "julia": "1.10.12"
+        },
+        {
+          "base": "2075b12bd31f3d068dedb6662798242c7680ebbf",
+          "tests": [
+            "test/kernel.jl",
+            "test/records.jl"
+          ],
+          "result": "passed",
+          "detail": "All 132,967 checks passed, including whitespace quotes and typed records. The benchmark was not run."
         }
       ]
     },
@@ -83,9 +103,12 @@
       "draft": null,
       "fix": {
         "originals": [
-          "a7393d6281c8434d6f3cbc4cb9c1b6b26fb230fe"
+          "a7393d6281c8434d6f3cbc4cb9c1b6b26fb230fe",
+          "799a3e4921c248f02bf1cd2c36ed104387c21618",
+          "6eff24bea55383f342e9e7723f051a68ec380640"
         ],
-        "commits": []
+        "commits": [],
+        "why_together": "The initial implementation adds inference. The follow-up settles column types without sampling and shares the input source across records. The benchmark exercises that path."
       },
       "depends_on": [
         "lossless-records"
@@ -101,6 +124,15 @@
           "result": "passed",
           "detail": "132,881 checks passed across the parser and the record API. Tested with a patched Julia 1.10.12 build.",
           "julia": "1.10.12"
+        },
+        {
+          "base": "2075b12bd31f3d068dedb6662798242c7680ebbf",
+          "tests": [
+            "test/kernel.jl",
+            "test/records.jl"
+          ],
+          "result": "passed",
+          "detail": "All 132,967 checks passed, including whitespace quotes and typed records. The benchmark was not run."
         }
       ]
     }
